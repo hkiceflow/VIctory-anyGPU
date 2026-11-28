@@ -1,0 +1,17 @@
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -1413,9 +1413,9 @@ impl Tracked {
+         }
+         // Of a page taken before, the parts written since, where they are
+         // known (`VICTORY_TAKE_PARTS=0`: the page).
+-        let parts = if crate::toggled!("VICTORY_TAKE_PARTS") { parts_written(&new) } else { vec![WHOLE; new.len()] };
++        let parts = crate::toggled!("VICTORY_TAKE_PARTS").then(|| parts_written(&new));
+         let mut ranges: Vec<(usize, usize)> = Vec::new();
+-        for (&(page, last), &parts) in new.iter().zip(&parts) {
+-            let mut parts = if last == 0 { WHOLE } else { parts };
++        for (index, &(page, last)) in new.iter().enumerate() {
++            let mut parts = if last == 0 { WHOLE } else { parts.as_ref().map_or(WHOLE, |parts| parts[index]) };
+             while parts != 0 {
+                 let first = parts.trailing_zeros() as usize;
+                 let past = first + (!(parts >> first)).trailing_zeros() as usize;
