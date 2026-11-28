@@ -1,0 +1,24 @@
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -3292,11 +3292,14 @@ pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&HostList]) -> bool {
+-    let ahead: Vec<&HostList> = ahead.collect();
+-    let mut written: Vec<(usize, usize)> = declared_writes(&ahead).into_iter().flat_map(|(_, ranges)| ranges).collect();
+-    for list in &ahead {
++    let mut written: Vec<(usize, usize)> = Vec::new();
++    for list in ahead {
+         let deferred = list.deferred();
++        for step in &deferred.copies {
++            if let Step::GpuWrite(_, address, len) = step {
++                written.push((*address, *address + *len));
++            }
++        }
+         written.extend(deferred.writes.iter().map(|&(at, _, bytes)| (at, at + bytes)));
+         written.extend(deferred.backs.iter().map(|&(_, at, [row, rows, pitch])| (at, at + rows.saturating_sub(1) * pitch + row)));
+     }
+-    let mut joined = Vec::new();
+-    join_ranges(&mut joined, written);
+-    blocked_by(&joined, next, false).is_none()
++    join_ranges(&mut written, std::iter::empty());
++    blocked_by(&written, next, false).is_none()
+ }
