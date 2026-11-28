@@ -1,0 +1,24 @@
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -1958,6 +1958,6 @@
+-    let mut views: Vec<usize> = vec![block];
++    let mut views: Option<Vec<usize>> = None;
+     loop {
+-        let _claims = Claims::wait_for(&views);
++        let _claims = Claims::wait_for(views.as_deref().unwrap_or(std::slice::from_ref(&block)));
+         if !g.protected.contains(block) {
+             return (0, waited);
+         }
+@@ -1969,8 +1969,9 @@
+             now.push(block);
+             now.sort_unstable();
+             now.dedup();
+-            if now.iter().any(|b| views.binary_search(b).is_err()) {
++            let current = views.as_deref().unwrap_or(std::slice::from_ref(&block));
++            if now.iter().any(|b| current.binary_search(b).is_err()) {
+                 // Their claims too, in order: again.
+-                views = now;
++                views = Some(now);
+                 continue;
+             }
