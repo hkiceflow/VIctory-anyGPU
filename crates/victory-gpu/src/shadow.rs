@@ -1804,7 +1804,7 @@ static BACK_CLASS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 /// where the card does the search (`VICTORY_CARD_BUFFERS_MIN_MB`); a
 /// window outside buffers cannot as the code stands.
 pub(crate) fn back_line(frames: f64) {
-    let c: Vec<f64> = BACK_CLASS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    let c: [f64; 7] = std::array::from_fn(|i| BACK_CLASS[i].swap(0, Ordering::Relaxed) as f64 / frames);
     if c.iter().all(|&v| v == 0.0) {
         return;
     }

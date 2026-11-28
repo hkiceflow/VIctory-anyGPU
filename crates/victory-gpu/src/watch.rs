@@ -173,20 +173,18 @@ impl Notes {
     /// The notes of pages `[first, last)` in page order, `each` of them
     /// until it says no: whether it never did. A part at a time.
     fn each(&self, first: usize, last: usize, mut each: impl FnMut(usize, u64) -> bool) -> bool {
-        match pieces(first, last) {
-            Some(pieces) => pieces.into_iter().all(|(from, to)| {
-                let s = self.read(shard_of(from));
-                s.written.range(from..to).all(|(&p, &w)| each(p, w))
-            }),
-            None => {
-                let mut all: Vec<(usize, u64)> = Vec::new();
-                for shard in 0..SHARDS {
-                    all.extend(self.read(shard).written.range(first..last).map(|(&p, &w)| (p, w)));
-                }
-                all.sort_unstable();
-                all.into_iter().all(|(p, w)| each(p, w))
-            }
+        if let Some(done) = each_piece(first, last, |from, to| {
+            let s = self.read(shard_of(from));
+            s.written.range(from..to).all(|(&p, &w)| each(p, w))
+        }) {
+            return done;
         }
+        let mut all: Vec<(usize, u64)> = Vec::new();
+        for shard in 0..SHARDS {
+            all.extend(self.read(shard).written.range(first..last).map(|(&p, &w)| (p, w)));
+        }
+        all.sort_unstable();
+        all.into_iter().all(|(p, w)| each(p, w))
     }
 
     /// The notes of pages `[first, last)` in page order. A part at a time.
@@ -231,15 +229,30 @@ impl Notes {
 /// The pieces of pages `[first, last)` in page order, each in one part;
 /// `None` for a range of more pieces than is worth walking (then each part
 /// is looked at once).
-fn pieces(first: usize, last: usize) -> Option<Vec<(usize, usize)>> {
+fn each_piece(first: usize, last: usize, mut each: impl FnMut(usize, usize) -> bool) -> Option<bool> {
     if first >= last {
-        return Some(Vec::new());
+        return Some(true);
     }
     let (a, b) = (first >> SHARD_SHIFT, (last - 1) >> SHARD_SHIFT);
     if b - a >= 4 * SHARDS {
         return None;
     }
-    Some((a..=b).map(|piece| (first.max(piece << SHARD_SHIFT), last.min((piece + 1) << SHARD_SHIFT))).collect())
+    for piece in a..=b {
+        if !each(first.max(piece << SHARD_SHIFT), last.min((piece + 1) << SHARD_SHIFT)) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+#[cfg(test)]
+fn pieces(first: usize, last: usize) -> Option<Vec<(usize, usize)>> {
+    let mut out = Vec::new();
+    each_piece(first, last, |from, to| {
+        out.push((from, to));
+        true
+    })?;
+    Some(out)
 }
 
 /// Parts of [`Notes`] held ([`Notes::hold`]).
@@ -270,22 +283,20 @@ impl Held<'_> {
 
     /// The notes of pages `[first, last)` in page order; their parts held.
     fn range(&self, first: usize, last: usize) -> Vec<(usize, u64)> {
-        match pieces(first, last) {
-            Some(pieces) => pieces
-                .into_iter()
-                .flat_map(|(from, to)| self.shard(from).written.range(from..to).map(|(&p, &w)| (p, w)))
-                .collect(),
-            None => {
-                let all = if self.write.is_empty() {
-                    self.read.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
-                } else {
-                    self.write.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
-                };
-                let mut all = all;
-                all.sort_unstable();
-                all
-            }
+        let mut out = Vec::new();
+        if each_piece(first, last, |from, to| {
+            out.extend(self.shard(from).written.range(from..to).map(|(&p, &w)| (p, w)));
+            true
+        }).is_some() {
+            return out;
         }
+        let mut all = if self.write.is_empty() {
+            self.read.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
+        } else {
+            self.write.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
+        };
+        all.sort_unstable();
+        all
     }
 }
 
@@ -1413,10 +1424,10 @@ impl Tracked {
         }
         // Of a page taken before, the parts written since, where they are
         // known (`VICTORY_TAKE_PARTS=0`: the page).
-        let parts = if crate::toggled!("VICTORY_TAKE_PARTS") { parts_written(&new) } else { vec![WHOLE; new.len()] };
+        let parts = if crate::toggled!("VICTORY_TAKE_PARTS") { Some(parts_written(&new)) } else { None };
         let mut ranges: Vec<(usize, usize)> = Vec::new();
-        for (&(page, last), &parts) in new.iter().zip(&parts) {
-            let mut parts = if last == 0 { WHOLE } else { parts };
+        for (i, &(page, last)) in new.iter().enumerate() {
+            let mut parts = if last == 0 { WHOLE } else { parts.as_ref().map_or(WHOLE, |parts| parts[i]) };
             while parts != 0 {
                 let first = parts.trailing_zeros() as usize;
                 let past = first + (!(parts >> first)).trailing_zeros() as usize;
@@ -1540,7 +1551,10 @@ thread_local! {
 static BUSY: Bits = Bits::new();
 
 /// Claims of blocks ([`BUSY`]), let go when dropped.
-struct Claims(Vec<usize>);
+struct Claims {
+    first: Option<usize>,
+    rest: Vec<usize>,
+}
 
 impl Claims {
     /// The claims of `blocks` (in order, each once), waited for one after
@@ -1564,14 +1578,18 @@ impl Claims {
         if spun != 0 {
             port6_count(P6_CLAIM_SPINS, spun);
         }
-        Claims(blocks.to_vec())
+        Claims { first: blocks.first().copied(), rest: blocks.get(1..).unwrap_or(&[]).to_vec() }
     }
 
     /// The claim of `block` if it is free; nothing waited for.
     fn try_one(&mut self, block: usize) -> bool {
         let got = BUSY.try_set(block);
         if got {
-            self.0.push(block);
+            if self.first.is_none() {
+                self.first = Some(block);
+            } else {
+                self.rest.push(block);
+            }
         } else {
             port6_count(P6_CLAIMS_MISSED, 1);
         }
@@ -1579,17 +1597,20 @@ impl Claims {
     }
 
     fn none() -> Claims {
-        Claims(Vec::new())
+        Claims { first: None, rest: Vec::new() }
     }
 
     fn holds(&self, block: usize) -> bool {
-        self.0.contains(&block)
+        self.first == Some(block) || self.rest.contains(&block)
     }
 }
 
 impl Drop for Claims {
     fn drop(&mut self) {
-        for &block in &self.0 {
+        if let Some(first) = self.first {
+            BUSY.clear(first);
+        }
+        for &block in &self.rest {
             BUSY.clear(block);
         }
     }
@@ -1955,9 +1976,11 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
     let g = guards_shared();
     let waited = began.elapsed();
     port6_count(P6_FAULT_WAIT_NS, waited.as_nanos() as u64);
-    let mut views: Vec<usize> = vec![block];
+    let first_view = [block];
+    let mut more_views: Option<Vec<usize>> = None;
     loop {
-        let _claims = Claims::wait_for(&views);
+        let views = more_views.as_deref().unwrap_or(&first_view);
+        let _claims = Claims::wait_for(views);
         if !g.protected.contains(block) {
             return (0, waited);
         }
@@ -1969,9 +1992,10 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
             now.push(block);
             now.sort_unstable();
             now.dedup();
-            if now.iter().any(|b| views.binary_search(b).is_err()) {
+            let needs_claims = now.iter().any(|b| views.binary_search(b).is_err());
+            if needs_claims {
                 // Their claims too, in order: again.
-                views = now;
+                more_views = Some(now);
                 continue;
             }
             Some(now)
