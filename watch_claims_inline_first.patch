@@ -1,0 +1,35 @@
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -1543,1 +1543,4 @@
+-struct Claims(Vec<usize>);
++struct Claims {
++    first: Option<usize>,
++    rest: Vec<usize>,
++}
+@@ -1567,1 +1570,4 @@
+-        Claims(blocks.to_vec())
++        Claims {
++            first: blocks.first().copied(),
++            rest: blocks.iter().skip(1).copied().collect(),
++        }
+@@ -1574,1 +1580,5 @@
+-            self.0.push(block);
++            if self.first.is_none() {
++                self.first = Some(block);
++            } else {
++                self.rest.push(block);
++            }
+@@ -1582,1 +1592,1 @@
+-        Claims(Vec::new())
++        Claims { first: None, rest: Vec::new() }
+@@ -1586,1 +1596,1 @@
+-        self.0.contains(&block)
++        self.first == Some(block) || self.rest.contains(&block)
+@@ -1592,2 +1602,5 @@
+-        for &block in &self.0 {
++        if let Some(block) = self.first {
++            BUSY.clear(block);
++        }
++        for &block in &self.rest {
+             BUSY.clear(block);
