@@ -1,0 +1,279 @@
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -1543,1 +1543,4 @@
+-struct Claims(Vec<usize>);
++struct Claims {
++    first: Option<usize>,
++    rest: Vec<usize>,
++}
+@@ -1567,1 +1570,4 @@
+-        Claims(blocks.to_vec())
++        Claims {
++            first: blocks.first().copied(),
++            rest: blocks.iter().skip(1).copied().collect(),
++        }
+@@ -1574,1 +1580,5 @@
+-            self.0.push(block);
++            if self.first.is_none() {
++                self.first = Some(block);
++            } else {
++                self.rest.push(block);
++            }
+@@ -1582,1 +1592,1 @@
+-        Claims(Vec::new())
++        Claims { first: None, rest: Vec::new() }
+@@ -1586,1 +1596,1 @@
+-        self.0.contains(&block)
++        self.first == Some(block) || self.rest.contains(&block)
+@@ -1592,2 +1602,5 @@
+-        for &block in &self.0 {
++        if let Some(block) = self.first {
++            BUSY.clear(block);
++        }
++        for &block in &self.rest {
+             BUSY.clear(block);
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -1958,6 +1958,6 @@
+-    let mut views: Vec<usize> = vec![block];
++    let mut views: Option<Vec<usize>> = None;
+     loop {
+-        let _claims = Claims::wait_for(&views);
++        let _claims = Claims::wait_for(views.as_deref().unwrap_or(std::slice::from_ref(&block)));
+         if !g.protected.contains(block) {
+             return (0, waited);
+         }
+@@ -1969,8 +1969,9 @@
+             now.push(block);
+             now.sort_unstable();
+             now.dedup();
+-            if now.iter().any(|b| views.binary_search(b).is_err()) {
++            let current = views.as_deref().unwrap_or(std::slice::from_ref(&block));
++            if now.iter().any(|b| current.binary_search(b).is_err()) {
+                 // Their claims too, in order: again.
+-                views = now;
++                views = Some(now);
+                 continue;
+             }
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -173,12 +173,12 @@
+     /// The notes of pages `[first, last)` in page order, `each` of them
+     /// until it says no: whether it never did. A part at a time.
+     fn each(&self, first: usize, last: usize, mut each: impl FnMut(usize, u64) -> bool) -> bool {
+-        match pieces(first, last) {
+-            Some(pieces) => pieces.into_iter().all(|(from, to)| {
++        match each_piece(first, last, |from, to| {
+                 let s = self.read(shard_of(from));
+                 s.written.range(from..to).all(|(&p, &w)| each(p, w))
+-            }),
+-            None => {
++            }) {
++            Some(done) => done,
++            None => {
+                 let mut all: Vec<(usize, u64)> = Vec::new();
+                 for shard in 0..SHARDS {
+                     all.extend(self.read(shard).written.range(first..last).map(|(&p, &w)| (p, w)));
+@@ -231,13 +231,35 @@
+-/// The pieces of pages `[first, last)` in page order, each in one part;
+-/// `None` for a range of more pieces than is worth walking (then each part
+-/// is looked at once).
+-fn pieces(first: usize, last: usize) -> Option<Vec<(usize, usize)>> {
++/// Visits the pieces of pages `[first, last)` in page order, each in one
++/// part. `None` means the range is too large to walk piece by piece, so the
++/// caller should look at every part once instead. No temporary allocation.
++fn each_piece(
++    first: usize,
++    last: usize,
++    mut visit: impl FnMut(usize, usize) -> bool,
++) -> Option<bool> {
+     if first >= last {
+-        return Some(Vec::new());
++        return Some(true);
+     }
+     let (a, b) = (first >> SHARD_SHIFT, (last - 1) >> SHARD_SHIFT);
+     if b - a >= 4 * SHARDS {
+         return None;
+     }
+-    Some((a..=b).map(|piece| (first.max(piece << SHARD_SHIFT), last.min((piece + 1) << SHARD_SHIFT))).collect())
++    for piece in a..=b {
++        let from = first.max(piece << SHARD_SHIFT);
++        let to = last.min((piece + 1) << SHARD_SHIFT);
++        if !visit(from, to) {
++            return Some(false);
++        }
++    }
++    Some(true)
++}
++
++/// Materialized form retained for the unit tests.
++#[cfg(test)]
++fn pieces(first: usize, last: usize) -> Option<Vec<(usize, usize)>> {
++    let mut out = Vec::new();
++    each_piece(first, last, |from, to| {
++        out.push((from, to));
++        true
++    })
++    .map(|_| out)
+ }
+@@ -272,20 +294,22 @@
+     /// The notes of pages `[first, last)` in page order; their parts held.
+     fn range(&self, first: usize, last: usize) -> Vec<(usize, u64)> {
+-        match pieces(first, last) {
+-            Some(pieces) => pieces
+-                .into_iter()
+-                .flat_map(|(from, to)| self.shard(from).written.range(from..to).map(|(&p, &w)| (p, w)))
+-                .collect(),
+-            None => {
++        let mut out = Vec::new();
++        if each_piece(first, last, |from, to| {
++            out.extend(self.shard(from).written.range(from..to).map(|(&p, &w)| (p, w)));
++            true
++        })
++        .is_some()
++        {
++            out
++        } else {
+                 let all = if self.write.is_empty() {
+                     self.read.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
+                 } else {
+                     self.write.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
+                 };
+                 let mut all = all;
+                 all.sort_unstable();
+                 all
+-            }
+         }
+     }
+ }
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -1617,5 +1617,5 @@ fn port6_count(what: usize, n: u64) {
+ /// Renderer port #6's line of the frame lines, per frame.
+ pub(crate) fn port_guard_line(frames: f64) {
+-    let n: Vec<f64> = PORT6.iter().map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames).collect();
++    let n: [f64; 8] = std::array::from_fn(|i| PORT6[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+     if !port_guard() && n.iter().all(|&v| v == 0.0) {
+         return;
+     }
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -1355,8 +1355,8 @@
+     // Noted: what the guards made clean of it is known by its bits from
+     // now on. (The range is still held: no other asking of any of it came
+     // between.)
+     if guards_asked && light() {
+-        publish(&pages.iter().map(|p| p.0).collect::<Vec<_>>());
++        publish(pages.iter().map(|&(page, _)| page));
+     }
+     Some(answer)
+ }
+@@ -1991,11 +1991,11 @@
+ 
+ /// An asking made blocks of `pages` clean and noted them in the journal.
+-fn publish(pages: &[usize]) {
++fn publish(pages: impl IntoIterator<Item = usize>) {
+     if port_guard() {
+         // A block's claim while its bit is set: a fault opening it meanwhile
+         // clears the bit after this sets it, never before.
+         let g = guards_shared();
+-        for &page in pages {
++        for page in pages {
+            let _claim = Claims::wait_for(&[page]);
+             if g.clean.contains(page) || g.held.contains(page) {
+                 PUBLISHED.set(page);
+@@ -2005,7 +2005,7 @@
+         return;
+     }
+     let g = guards();
+-    for &page in pages {
++    for page in pages {
+         if g.clean.contains(page) || g.held.contains(page) {
+             PUBLISHED.set(page);
+             // (Put there since: whoever did clears the bit after this is
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -1413,9 +1413,9 @@ impl Tracked {
+         }
+         // Of a page taken before, the parts written since, where they are
+         // known (`VICTORY_TAKE_PARTS=0`: the page).
+-        let parts = if crate::toggled!("VICTORY_TAKE_PARTS") { parts_written(&new) } else { vec![WHOLE; new.len()] };
++        let parts = crate::toggled!("VICTORY_TAKE_PARTS").then(|| parts_written(&new));
+         let mut ranges: Vec<(usize, usize)> = Vec::new();
+-        for (&(page, last), &parts) in new.iter().zip(&parts) {
+-            let mut parts = if last == 0 { WHOLE } else { parts };
++        for (index, &(page, last)) in new.iter().enumerate() {
++            let mut parts = if last == 0 { WHOLE } else { parts.as_ref().map_or(WHOLE, |parts| parts[index]) };
+             while parts != 0 {
+                 let first = parts.trailing_zeros() as usize;
+                 let past = first + (!(parts >> first)).trailing_zeros() as usize;
+diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
+--- a/crates/victory-gpu/src/inplace.rs
++++ b/crates/victory-gpu/src/inplace.rs
+@@ -1 +1 @@
+-    let s: Vec<u64> = STATS.iter().map(|s| s.load(Ordering::Relaxed)).collect();
++    let s: [u64; 8] = std::array::from_fn(|i| STATS[i].load(Ordering::Relaxed));
+diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
+--- a/crates/victory-gpu/src/inplace.rs
++++ b/crates/victory-gpu/src/inplace.rs
+@@ -1,10 +1,19 @@
+-    if v.views.is_empty() {
++    if v.views.is_empty() || len == 0 {
+         return;
+     }
+     let end = at.saturating_add(len);
+     let first = v.views.range(..=at).next_back().filter(|(base, view)| *base + view.0 > at).map(|(base, _)| *base);
+-    let gone: Vec<usize> = first.into_iter().chain(v.views.range(at.saturating_add(1)..end).map(|(base, _)| *base)).collect();
+-    for base in gone {
++    let mut next = first;
++    let mut cursor = at.saturating_add(1);
++    loop {
++        let base = match next.take() {
++            Some(base) => base,
++            None => match v.views.range(cursor..end).next().map(|(&base, _)| base) {
++                Some(base) => base,
++                None => break,
++            },
++        };
++        cursor = base.saturating_add(1);
+         let Some((bytes, section, offset)) = v.views.remove(&base) else {
+             continue;
+-        }
++        };
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -1791,4 +1791,4 @@ pub(crate) fn back_line(frames: f64) {
+-    let c: Vec<f64> = BACK_CLASS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
++    let c: [f64; 7] = std::array::from_fn(|i| BACK_CLASS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+     if c.iter().all(|&v| v == 0.0) {
+         return;
+     }
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -3293,10 +3293,14 @@ pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&HostList]) -> bool {
+     if next.iter().any(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Copy(..) | Step::Run(_)))) {
+         return false;
+     }
+-    let ahead: Vec<&HostList> = ahead.collect();
+-    let mut written: Vec<(usize, usize)> = declared_writes(&ahead).into_iter().flat_map(|(_, ranges)| ranges).collect();
+-    for list in &ahead {
++    let mut written: Vec<(usize, usize)> = Vec::new();
++    for list in ahead {
+         let deferred = list.deferred();
++        for step in &deferred.copies {
++            if let Step::GpuWrite(_, address, len) = step {
++                written.push((*address, *address + *len));
++            }
++        }
+         written.extend(deferred.writes.iter().map(|&(at, _, bytes)| (at, at + bytes)));
+         written.extend(deferred.backs.iter().map(|&(_, at, [row, rows, pitch])| (at, at + rows.saturating_sub(1) * pitch + row)));
+     }
+*** End Patch
