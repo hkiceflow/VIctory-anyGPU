@@ -1,0 +1,17 @@
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+index 70b9fb0..70b9fb0 100644
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -3375,8 +3375,10 @@ pub(crate) fn views_mapped(section: usize, offset: u64, len: usize) {
+     // that one by its bits takes no lock).
+     let g = guards();
+-    let blocks: Vec<usize> =
+-        ranges.iter().flat_map(|&(at, n)| g.protected.range(at / BLOCK..(at + n).div_ceil(BLOCK)).collect::<Vec<_>>()).collect();
++    let mut blocks = Vec::new();
++    for &(at, n) in &ranges {
++        blocks.extend(g.protected.range(at / BLOCK..(at + n).div_ceil(BLOCK)));
++    }
+     #[cfg(feature = "diagnostics")]
+     ALIASES[2].fetch_add(blocks.len() as u64, std::sync::atomic::Ordering::Relaxed);
+     unguard(&g, &blocks);
+ }
