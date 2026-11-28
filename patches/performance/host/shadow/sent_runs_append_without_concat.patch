@@ -1,0 +1,21 @@
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -589,12 +589,15 @@ impl SentRuns {
+     }
+ 
+     /// `ranges` are in order and joined.
+-    fn note_joined(&mut self, number: u64, ranges: Vec<(usize, usize)>) {
++    fn note_joined(&mut self, number: u64, mut ranges: Vec<(usize, usize)>) {
+         if ranges.is_empty() {
+             return;
+         }
+         match self.0.iter_mut().find(|s| s.0 == number) {
+-            Some((_, all)) => *all = joined([std::mem::take(all), ranges].concat()),
++            Some((_, all)) => {
++                all.append(&mut ranges);
++                *all = joined(std::mem::take(all));
++            }
+             None => self.0.push((number, ranges)),
+         }
+     }
