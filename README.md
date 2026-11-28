@@ -26,7 +26,7 @@ This repository contains no game files, code or assets. You need your own copy o
 
 ## Where it stands (2026-11-28)
 
-Tested on one machine only: Windows 11, 5600x, 32 GB 3600 RAM, Radeon
+Tested on one machine only: Windows 10, 5600x, 32 GB 3600 RAM, Radeon
 RX 6800xt , ray tracing off.
 
 Reduced the opening frame time from 280 ms to 45 ms, increased FPS from 16 to 19, improved frame time from 62 ms to 53 ms, and achieved an 18.75% FPS increase.
