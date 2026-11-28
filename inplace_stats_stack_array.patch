@@ -1,6 +1,0 @@
-diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
---- a/crates/victory-gpu/src/inplace.rs
-+++ b/crates/victory-gpu/src/inplace.rs
-@@ -1 +1 @@
--    let s: Vec<u64> = STATS.iter().map(|s| s.load(Ordering::Relaxed)).collect();
-+    let s: [u64; 8] = std::array::from_fn(|i| STATS[i].load(Ordering::Relaxed));
