@@ -359,7 +359,7 @@ pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
 /// maps anew).
 pub(crate) fn views_gone(at: usize, len: usize) {
     let mut v = views_mut();
-    if v.views.is_empty() || len == 0 {
+    if v.views.is_empty() {
         return;
     }
     let end = at.saturating_add(len);
