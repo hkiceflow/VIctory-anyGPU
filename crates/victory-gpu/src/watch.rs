@@ -1355,7 +1355,7 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
     // now on. (The range is still held: no other asking of any of it came
     // between.)
     if guards_asked && light() {
-        publish(&pages.iter().map(|p| p.0).collect::<Vec<_>>());
+        publish(pages.iter().map(|p| p.0));
     }
     Some(answer)
 }
@@ -1616,7 +1616,7 @@ fn port6_count(what: usize, n: u64) {
 
 /// Renderer port #6's line of the frame lines, per frame.
 pub(crate) fn port_guard_line(frames: f64) {
-    let n: Vec<f64> = PORT6.iter().map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames).collect();
+    let n: [f64; 8] = std::array::from_fn(|i| PORT6[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
     if !port_guard() && n.iter().all(|&v| v == 0.0) {
         return;
     }
@@ -1988,12 +1988,12 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
 }
 
 /// An asking made blocks of `pages` clean and noted them in the journal.
-fn publish(pages: &[usize]) {
+fn publish(pages: impl IntoIterator<Item = usize>) {
     if port_guard() {
         // A block's claim while its bit is set: a fault opening it meanwhile
         // clears the bit after this sets it, never before.
         let g = guards_shared();
-        for &page in pages {
+        for page in pages {
             let _claim = Claims::wait_for(&[page]);
             if g.clean.contains(page) || g.held.contains(page) {
                 PUBLISHED.set(page);
@@ -2005,7 +2005,7 @@ fn publish(pages: &[usize]) {
         return;
     }
     let g = guards();
-    for &page in pages {
+    for page in pages {
         if g.clean.contains(page) || g.held.contains(page) {
             PUBLISHED.set(page);
             // (Put there since: whoever did clears the bit after this is
@@ -3159,21 +3159,24 @@ fn open_given(g: &Guards, start: usize, end: usize, given: Option<&[usize]>) -> 
         let one = open_one_view();
         for block in aliased {
             g.aliased.remove(block);
-            let others: Vec<usize> = match given {
-                Some(given) => given.to_vec(),
-                None => crate::inplace::pages_of(block * BLOCK).into_iter().map(|p| p / BLOCK).collect(),
-            };
-            for other in others {
+            let mut open_other = |other| {
                 if one {
                     // Before the first can be written.
                     g.clean.remove(other);
                     PUBLISHED.clear(other);
-                    continue;
+                    return;
                 }
                 g.aliased.remove(other);
                 if !(first..last).contains(&other) && g.protected.contains(other) {
                     blocks.push(other);
                 }
+            };
+            match given {
+                Some(given) => given.iter().copied().for_each(&mut open_other),
+                None => crate::inplace::pages_of(block * BLOCK)
+                    .into_iter()
+                    .map(|p| p / BLOCK)
+                    .for_each(open_other),
             }
         }
         #[cfg(feature = "diagnostics")]
@@ -3375,8 +3378,10 @@ pub(crate) fn views_mapped(section: usize, offset: u64, len: usize) {
     // together: none may be writable while another is clean (who asks about
     // that one by its bits takes no lock).
     let g = guards();
-    let blocks: Vec<usize> =
-        ranges.iter().flat_map(|&(at, n)| g.protected.range(at / BLOCK..(at + n).div_ceil(BLOCK)).collect::<Vec<_>>()).collect();
+    let mut blocks: Vec<usize> = Vec::new();
+    for &(at, n) in &ranges {
+        blocks.extend(g.protected.range(at / BLOCK..(at + n).div_ceil(BLOCK)));
+    }
     #[cfg(feature = "diagnostics")]
     ALIASES[2].fetch_add(blocks.len() as u64, std::sync::atomic::Ordering::Relaxed);
     unguard(&g, &blocks);

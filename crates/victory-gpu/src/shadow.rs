@@ -587,12 +587,15 @@ impl SentRuns {
     }
 
     /// `ranges` are in order and joined.
-    fn note_joined(&mut self, number: u64, ranges: Vec<(usize, usize)>) {
+    fn note_joined(&mut self, number: u64, mut ranges: Vec<(usize, usize)>) {
         if ranges.is_empty() {
             return;
         }
         match self.0.iter_mut().find(|s| s.0 == number) {
-            Some((_, all)) => *all = joined([std::mem::take(all), ranges].concat()),
+            Some((_, all)) => {
+                all.append(&mut ranges);
+                *all = joined(std::mem::take(all));
+            }
             None => self.0.push((number, ranges)),
         }
     }
@@ -764,14 +767,19 @@ fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     // (The sort that finds what is in order already: they come as a few
     // stretches of tens of thousands in order, put behind one another.)
     ranges.sort();
-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for (from, to) in ranges {
-        match out.last_mut() {
-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ => out.push((from, to)),
+    let mut merged = 0;
+    for read in 0..ranges.len() {
+        let (from, to) = ranges[read];
+        if merged != 0 && from <= ranges[merged - 1].1 {
+            let last = &mut ranges[merged - 1];
+            last.1 = last.1.max(to);
+        } else {
+            ranges[merged] = (from, to);
+            merged += 1;
         }
     }
-    out
+    ranges.truncate(merged);
+    ranges
 }
 
 /// Runs of pieces to hash again (`Host::card_before`), those that overlap
@@ -781,17 +789,20 @@ fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 /// so a piece that held several ranges was hashed once for each.
 pub(crate) fn joined_piece_runs(mut runs: Vec<CardSpan>) -> Vec<CardSpan> {
     runs.sort_unstable_by_key(|r| r.first);
-    let mut out: Vec<CardSpan> = Vec::new();
-    for run in runs {
-        match out.last_mut() {
-            Some(last) if run.first <= last.first + last.pieces => {
-                last.pieces = last.pieces.max(run.first + run.pieces - last.first);
-                last.to = last.to.max(run.to);
-            }
-            _ => out.push(run),
+    let mut merged = 0;
+    for read in 0..runs.len() {
+        let run = runs[read];
+        if merged != 0 && run.first <= runs[merged - 1].first + runs[merged - 1].pieces {
+            let last = &mut runs[merged - 1];
+            last.pieces = last.pieces.max(run.first + run.pieces - last.first);
+            last.to = last.to.max(run.to);
+        } else {
+            runs[merged] = run;
+            merged += 1;
         }
     }
-    out
+    runs.truncate(merged);
+    runs
 }
 
 /// A declared range of a copy in the card's memory, as the compare on the
@@ -1033,11 +1044,11 @@ fn merge_piece(now: &[u8], held: &mut [u8], title: &mut [u8]) -> bool {
 }
 
 /// `[from, to)` without the ranges of `skip`, in order.
-fn outside(from: usize, to: usize, mut skip: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+fn outside_into(from: usize, to: usize, skip: &mut Vec<(usize, usize)>, out: &mut Vec<(usize, usize)>) {
     skip.sort_unstable();
-    let mut out = Vec::new();
+    out.clear();
     let mut at = from;
-    for (a, b) in skip {
+    for &(a, b) in skip.iter() {
         if b <= at {
             continue;
         }
@@ -1052,6 +1063,11 @@ fn outside(from: usize, to: usize, mut skip: Vec<(usize, usize)>) -> Vec<(usize,
     if at < to {
         out.push((at, to));
     }
+}
+
+fn outside(from: usize, to: usize, mut skip: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    outside_into(from, to, &mut skip, &mut out);
     out
 }
 
@@ -3287,10 +3303,12 @@ impl Shadow {
         // just after the range's refresh (a part declared earlier has not
         // been refreshed since, and keeps the bytes taken then).
         let mut parts = vec![self.inside(address, len)];
+        let mut rest = Vec::new();
         for &(a, e) in pending.iter() {
             let (a, e) = self.inside(a, e - a);
-            let mut rest = Vec::with_capacity(parts.len() + 1);
-            for (from, to) in parts {
+            rest.clear();
+            rest.reserve(parts.len().saturating_add(1));
+            for (from, to) in parts.iter().copied() {
                 if e <= from || a >= to {
                     rest.push((from, to));
                     continue;
@@ -3302,7 +3320,7 @@ impl Shadow {
                     rest.push((e, to));
                 }
             }
-            parts = rest;
+            std::mem::swap(&mut parts, &mut rest);
         }
         pending.push(range);
         let taken: usize = parts.iter().map(|&(from, to)| to.saturating_sub(from)).sum();
@@ -4770,12 +4788,19 @@ impl Shadow {
             skip
         };
         let mut put = 0;
+        let mut near = Vec::new();
+        let mut parts = Vec::new();
         for &(lo, hi, now) in pieces {
             if lo >= hi || hi > self.len as usize {
                 continue;
             }
-            let near: Vec<(usize, usize)> = skip.iter().copied().filter(|&(a, b)| a < hi && b > lo).collect();
-            let parts: Vec<(usize, usize)> = outside(lo, hi, near).into_iter().map(|(a, b)| (a - lo, b - lo)).collect();
+            near.clear();
+            near.extend(skip.iter().copied().filter(|&(a, b)| a < hi && b > lo));
+            outside_into(lo, hi, &mut near, &mut parts);
+            for (a, b) in &mut parts {
+                *a -= lo;
+                *b -= lo;
+            }
             // SAFETY: inside the mapping (checked above), in a range
             // declared and not done with, which no refresh writes; the
             // title's bytes are kept out by the lock; the caller's.

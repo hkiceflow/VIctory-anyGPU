@@ -206,7 +206,7 @@ fn say() {
     if now < last + 10_000 || LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
         return;
     }
-    let s: Vec<u64> = STATS.iter().map(|s| s.load(Ordering::Relaxed)).collect();
+    let s: [u64; 8] = std::array::from_fn(|i| STATS[i].load(Ordering::Relaxed));
     tracing::info!(
         "title memory in place: {} windows {} MB, {} title buffers {} MB (no copy, no refresh, no copy-back); turned down: {} view memory or not private memory committed whole, \
          {} refused by the host, {} over VICTORY_INPLACE_MB; {} let go because their memory changed",
@@ -359,13 +359,20 @@ pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
 /// maps anew).
 pub(crate) fn views_gone(at: usize, len: usize) {
     let mut v = views_mut();
-    if v.views.is_empty() {
+    if v.views.is_empty() || len == 0 {
         return;
     }
     let end = at.saturating_add(len);
     let first = v.views.range(..=at).next_back().filter(|(base, view)| *base + view.0 > at).map(|(base, _)| *base);
-    let gone: Vec<usize> = first.into_iter().chain(v.views.range(at.saturating_add(1)..end).map(|(base, _)| *base)).collect();
-    for base in gone {
+    let mut first = first;
+    let mut after = at.saturating_add(1);
+    loop {
+        // Preserve the original selection: the one view crossing at, if any,
+        // followed by views whose bases are strictly greater than at.
+        let Some(base) = first.take().or_else(|| v.views.range(after..end).next().map(|(&base, _)| base)) else {
+            break;
+        };
+        after = base.saturating_add(1);
         let Some((bytes, section, offset)) = v.views.remove(&base) else {
             continue;
         };
