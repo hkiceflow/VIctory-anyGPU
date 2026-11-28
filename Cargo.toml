@@ -108,5 +108,3 @@ debug = "line-tables-only"
 # The entire AMD Radeon user base supports AVX2, so x86-64-v3 is a safe
 # baseline. For local development, temporarily switch to target-cpu=native
 # to gain additional SIMD benefits.
-[target.'cfg(all(target_arch = "x86_64", target_os = "windows"))']
-rustflags = ["-C", "target-cpu=x86-64-v3"]
