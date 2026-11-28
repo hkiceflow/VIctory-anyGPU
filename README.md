@@ -1,5 +1,8 @@
 **Disclaimer:** I am a Chinese developer, and some of my English wording may be ambiguous or unclear. I will do my best to make this README as clear and understandable as possible for everyone. Thank you for your understanding.
 
+1. To avoid certain well-known issues, I chose not to directly fork（or clone） the original repository.
+2. I welcome pull requests (PRs) from everyone. Completing this entire project on my own would be extremely difficult, and community contributions would be invaluable.
+
 # VIctory 
 
 A fork of VIctory, a compatibility layer that runs an Xbox Series title natively on Windows from files the user supplies.
