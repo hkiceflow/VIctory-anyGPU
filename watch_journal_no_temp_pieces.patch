@@ -1,0 +1,92 @@
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -173,12 +173,12 @@
+     /// The notes of pages `[first, last)` in page order, `each` of them
+     /// until it says no: whether it never did. A part at a time.
+     fn each(&self, first: usize, last: usize, mut each: impl FnMut(usize, u64) -> bool) -> bool {
+-        match pieces(first, last) {
+-            Some(pieces) => pieces.into_iter().all(|(from, to)| {
++        match each_piece(first, last, |from, to| {
+                 let s = self.read(shard_of(from));
+                 s.written.range(from..to).all(|(&p, &w)| each(p, w))
+-            }),
+-            None => {
++            }) {
++            Some(done) => done,
++            None => {
+                 let mut all: Vec<(usize, u64)> = Vec::new();
+                 for shard in 0..SHARDS {
+                     all.extend(self.read(shard).written.range(first..last).map(|(&p, &w)| (p, w)));
+@@ -231,13 +231,35 @@
+-/// The pieces of pages `[first, last)` in page order, each in one part;
+-/// `None` for a range of more pieces than is worth walking (then each part
+-/// is looked at once).
+-fn pieces(first: usize, last: usize) -> Option<Vec<(usize, usize)>> {
++/// Visits the pieces of pages `[first, last)` in page order, each in one
++/// part. `None` means the range is too large to walk piece by piece, so the
++/// caller should look at every part once instead. No temporary allocation.
++fn each_piece(
++    first: usize,
++    last: usize,
++    mut visit: impl FnMut(usize, usize) -> bool,
++) -> Option<bool> {
+     if first >= last {
+-        return Some(Vec::new());
++        return Some(true);
+     }
+     let (a, b) = (first >> SHARD_SHIFT, (last - 1) >> SHARD_SHIFT);
+     if b - a >= 4 * SHARDS {
+         return None;
+     }
+-    Some((a..=b).map(|piece| (first.max(piece << SHARD_SHIFT), last.min((piece + 1) << SHARD_SHIFT))).collect())
++    for piece in a..=b {
++        let from = first.max(piece << SHARD_SHIFT);
++        let to = last.min((piece + 1) << SHARD_SHIFT);
++        if !visit(from, to) {
++            return Some(false);
++        }
++    }
++    Some(true)
++}
++
++/// Materialized form retained for the unit tests.
++#[cfg(test)]
++fn pieces(first: usize, last: usize) -> Option<Vec<(usize, usize)>> {
++    let mut out = Vec::new();
++    each_piece(first, last, |from, to| {
++        out.push((from, to));
++        true
++    })
++    .map(|_| out)
+ }
+@@ -272,20 +294,22 @@
+     /// The notes of pages `[first, last)` in page order; their parts held.
+     fn range(&self, first: usize, last: usize) -> Vec<(usize, u64)> {
+-        match pieces(first, last) {
+-            Some(pieces) => pieces
+-                .into_iter()
+-                .flat_map(|(from, to)| self.shard(from).written.range(from..to).map(|(&p, &w)| (p, w)))
+-                .collect(),
+-            None => {
++        let mut out = Vec::new();
++        if each_piece(first, last, |from, to| {
++            out.extend(self.shard(from).written.range(from..to).map(|(&p, &w)| (p, w)));
++            true
++        })
++        .is_some()
++        {
++            out
++        } else {
+                 let all = if self.write.is_empty() {
+                     self.read.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
+                 } else {
+                     self.write.iter().flat_map(|s| s.written.range(first..last)).map(|(&p, &w)| (p, w)).collect::<Vec<_>>()
+                 };
+                 let mut all = all;
+                 all.sort_unstable();
+                 all
+-            }
+         }
+     }
+ }
