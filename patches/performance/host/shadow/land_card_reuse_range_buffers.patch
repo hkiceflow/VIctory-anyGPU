@@ -1,0 +1,58 @@
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 37bbf55..0000000 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -1037,8 +1037,20 @@ fn outside(from: usize, to: usize, mut skip: Vec<(usize, usize)>) -> Vec<(usize,
+-    skip.sort_unstable();
+     let mut out = Vec::new();
++    outside_into(from, to, &mut skip, &mut out);
++    out
++}
++
++/// Writes `[from, to)` outside `skip` into a reusable buffer.
++fn outside_into(
++    from: usize,
++    to: usize,
++    skip: &mut Vec<(usize, usize)>,
++    out: &mut Vec<(usize, usize)>,
++) {
++    skip.sort_unstable();
++    out.clear();
+     let mut at = from;
+-    for (a, b) in skip {
+-        if b <= at {
++    for &(a, b) in skip.iter() {
++        if b <= at {
+             continue;
+         }
+         if a >= to {
+@@ -1052,5 +1064,4 @@ fn outside(from: usize, to: usize, mut skip: Vec<(usize, usize)>) -> Vec<(usize,
+     if at < to {
+         out.push((at, to));
+     }
+-    out
+ }
+@@ -4769,13 +4781,20 @@ impl Shadow {
+             sent.near(fetched_after, from, to, &mut skip);
+             skip
+         };
++        let mut near = Vec::new();
++        let mut parts = Vec::new();
+         let mut put = 0;
+         for &(lo, hi, now) in pieces {
+             if lo >= hi || hi > self.len as usize {
+                 continue;
+             }
+-            let near: Vec<(usize, usize)> = skip.iter().copied().filter(|&(a, b)| a < hi && b > lo).collect();
+-            let parts: Vec<(usize, usize)> = outside(lo, hi, near).into_iter().map(|(a, b)| (a - lo, b - lo)).collect();
++            near.clear();
++            near.extend(skip.iter().copied().filter(|&(a, b)| a < hi && b > lo));
++            outside_into(lo, hi, &mut near, &mut parts);
++            for (a, b) in &mut parts {
++                *a -= lo;
++                *b -= lo;
++            }
+             // SAFETY: inside the mapping (checked above), in a range
+             // declared and not done with, which no refresh writes; the
+             // title's bytes are kept out by the lock; the caller's.
+*** End Patch
