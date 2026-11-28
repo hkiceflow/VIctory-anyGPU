@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 # Fixtures are standalone crates built on demand by integration tests.
-exclude = ["tests/fixtures"]
+exclude = ["tests/fixtures", "crates/texture", "crates/timeline", "crates/titlewrite"]
 
 [workspace.package]
 version = "0.1.0"
@@ -108,5 +108,3 @@ debug = "line-tables-only"
 # The entire AMD Radeon user base supports AVX2, so x86-64-v3 is a safe
 # baseline. For local development, temporarily switch to target-cpu=native
 # to gain additional SIMD benefits.
-[target.'cfg(all(target_arch = "x86_64", target_os = "windows"))']
-rustflags = ["-C", "target-cpu=x86-64-v3"]

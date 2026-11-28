@@ -2693,8 +2693,8 @@ static RELAY_STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atom
 /// `completed`: everything ahead of the first flight it has not run. A
 /// later flight never lands before an earlier one, and what follows a
 /// flight (its bottom-of-pipe writes, signals) never before the flight.
-fn landable(line: &[Option<u64>], completed: u64) -> usize {
-    line.iter().position(|f| f.is_some_and(|f| f > completed)).unwrap_or(line.len())
+fn landable(mut line: impl Iterator<Item = Option<u64>>, len: usize, completed: u64) -> usize {
+    line.position(|f| f.is_some_and(|f| f > completed)).unwrap_or(len)
 }
 
 /// For one plan of copies in the card's memory, with [`relay`]: `flags`
@@ -2723,17 +2723,20 @@ mod relay_tests {
     fn flights_land_in_the_order_they_were_sent() {
         // Flight (fence 5), its write, a signal, flight (fence 6), its write.
         let line = [Some(5), None, None, Some(6), None];
-        assert_eq!(landable(&line, 4), 0);
-        assert_eq!(landable(&line, 5), 3);
-        assert_eq!(landable(&line, 6), 5);
-        assert_eq!(landable(&line, u64::MAX), 5);
+        assert_eq!(landable(line.iter().copied(), line.len(), 4), 0);
+        assert_eq!(landable(line.iter().copied(), line.len(), 5), 3);
+        assert_eq!(landable(line.iter().copied(), line.len(), 6), 5);
+        assert_eq!(landable(line.iter().copied(), line.len(), u64::MAX), 5);
         // Signals with no flight ahead land at once; behind one they wait.
-        assert_eq!(landable(&[None, None], 0), 2);
-        assert_eq!(landable(&[None, Some(9), None], 8), 1);
-        assert_eq!(landable(&[], 3), 0);
+        let signals = [None, None];
+        assert_eq!(landable(signals.iter().copied(), signals.len(), 0), 2);
+        let behind = [None, Some(9), None];
+        assert_eq!(landable(behind.iter().copied(), behind.len(), 8), 1);
+        let empty: [Option<u64>; 0] = [];
+        assert_eq!(landable(empty.iter().copied(), empty.len(), 3), 0);
         // After the first three landed, the rest when its turn comes.
-        assert_eq!(landable(&line[3..], 5), 0);
-        assert_eq!(landable(&line[3..], 6), 2);
+        assert_eq!(landable(line[3..].iter().copied(), line.len() - 3, 5), 0);
+        assert_eq!(landable(line[3..].iter().copied(), line.len() - 3, 6), 2);
     }
 
     /// A piece flagged under one range of a plan is fetched under every
@@ -2908,14 +2911,18 @@ fn touches(ranges: &[(usize, usize)], from: usize, to: usize) -> bool {
 fn join_ranges(ranges: &mut Vec<(usize, usize)>, more: impl IntoIterator<Item = (usize, usize)>) {
     ranges.extend(more.into_iter().filter(|r| r.0 < r.1));
     ranges.sort_unstable();
-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
-    for &(from, to) in ranges.iter() {
-        match out.last_mut() {
-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
-            _ => out.push((from, to)),
+    let mut merged = 0;
+    for read in 0..ranges.len() {
+        let (from, to) = ranges[read];
+        if merged != 0 && from <= ranges[merged - 1].1 {
+            let last = &mut ranges[merged - 1];
+            last.1 = last.1.max(to);
+        } else {
+            ranges[merged] = (from, to);
+            merged += 1;
         }
     }
-    *ranges = out;
+    ranges.truncate(merged);
 }
 
 /// Whether anything is in the air.
@@ -3289,16 +3296,19 @@ pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&H
     if next.iter().any(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Copy(..) | Step::Run(_)))) {
         return false;
     }
-    let ahead: Vec<&HostList> = ahead.collect();
-    let mut written: Vec<(usize, usize)> = declared_writes(&ahead).into_iter().flat_map(|(_, ranges)| ranges).collect();
-    for list in &ahead {
+    let mut written: Vec<(usize, usize)> = Vec::new();
+    for list in ahead {
         let deferred = list.deferred();
+        for step in &deferred.copies {
+            if let Step::GpuWrite(_, address, len) = step {
+                written.push((*address, *address + *len));
+            }
+        }
         written.extend(deferred.writes.iter().map(|&(at, _, bytes)| (at, at + bytes)));
         written.extend(deferred.backs.iter().map(|&(_, at, [row, rows, pitch])| (at, at + rows.saturating_sub(1) * pitch + row)));
     }
-    let mut joined = Vec::new();
-    join_ranges(&mut joined, written);
-    blocked_by(&joined, next, false).is_none()
+    join_ranges(&mut written, std::iter::empty());
+    blocked_by(&written, next, false).is_none()
 }
 
 /// Whether a bottom-of-pipe write of `list` meets `wait`.
@@ -3604,20 +3614,23 @@ fn relay_worker() {
                     line = RELAY_MOVED.wait(line).unwrap_or_else(|e| e.into_inner());
                     continue;
                 }
-                let fences: Vec<Option<u64>> = line
-                    .line
-                    .iter()
-                    .map(|l| match l {
-                        Late::Run(flight) => Some(flight.fence),
-                        _ => None,
-                    })
-                    .collect();
                 // SAFETY: a plain query.
                 let completed = unsafe { host.fence.GetCompletedValue() };
-                let n = landable(&fences, completed);
+                let n = landable(
+                    line.line.iter().map(|l| match l {
+                        Late::Run(flight) => Some(flight.fence),
+                        _ => None,
+                    }),
+                    line.line.len(),
+                    completed,
+                );
                 if n == 0 {
                     // The first thing is a flight the card has not run.
-                    break Err(fences[0].unwrap_or(0));
+                    let fence = line.line.first().and_then(|l| match l {
+                        Late::Run(flight) => Some(flight.fence),
+                        _ => None,
+                    }).unwrap_or(0);
+                    break Err(fence);
                 }
                 line.settling = true;
                 let items: Vec<Late> = line.line.drain(..n).collect();
