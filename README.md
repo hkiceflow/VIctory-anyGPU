@@ -24,31 +24,7 @@ This repository contains no game files, code or assets. You need your own copy o
 ## Where it stands (2026-11-26)
 
 Tested on one machine only: Windows 11, Intel i9-12900K, 64 GB RAM, Radeon
-RX 7900 XTX, renderer patches 1, 2, 5, 6 and 7 on. Runs of 270 s in a city
-street: standing still, then walking and turning the camera.
-
-| Version | Standing | Walking | RAM |
-|---|---|---|---|
-| **Series X, 4K drawn at 1440p, ray tracing on (the goal)** | 99 ms (10 fps) | ~110 ms (9 fps) | 45 GB |
-| Series X, 4K drawn at 1440p, ray tracing off | 49 ms (20 fps) | ~62 ms (16 fps) | 45 GB |
-| Series X, 1080p output, ray tracing off | 40 ms (25 fps) | ~43 ms (23 fps) | 42 GB |
-| Series S, ray tracing off | 43 ms (23 fps) | ~64 ms (16 fps) | 37 GB |
-
-Fixed 2026-11-26: trees and palms dropping out for a few frames, and most of the
-lighting swinging between too dark and too bright in lamp-lit rooms. Both came from
-indirect draws whose arguments sit in renderer patch 1's in-place memory being
-prepared before the title's culling had written them; they are now prepared one at
-a time right before they run (`VICTORY_PORT_CONSTANTS_ORDER`, on by default, about
-2-5 ms). Rooms lit only by bounced light are no longer black with ray tracing
-(`VICTORY_AMBIENT_RT=0.7,1.5`, which `Play-Watched.ps1 -RayTracing` sets).
-
-Still open: models and textures stay at their lowest detail for a long time while
-the title streams (worst in the intro): the title paces its streaming by its own
-frames, so it loads about three times slower at 10 fps than at 30; ray-traced
-structures of moving objects are partly corrupt (the rays follow some 450 stray
-pointers a frame).
-
-Earlier measurements with ray tracing off:
+RX 7900 XTX, ray tracing off.
 
 | | |
 |---|---|
