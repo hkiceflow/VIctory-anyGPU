@@ -1,0 +1,48 @@
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 37bbf55..0000000 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -3287,21 +3287,32 @@ impl Shadow {
+         // The parts no declared range holds yet: their bytes are taken now,
+         // just after the range's refresh (a part declared earlier has not
+         // been refreshed since, and keeps the bytes taken then).
+-        let mut parts = vec![self.inside(address, len)];
++        // Subtract every earlier range in place. Grow only when a range
++        // actually splits a free part, rather than allocating for every
++        // earlier declaration.
++        let mut parts = Vec::with_capacity(2);
++        parts.push(self.inside(address, len));
+         for &(a, e) in pending.iter() {
+             let (a, e) = self.inside(a, e - a);
+-            let mut rest = Vec::with_capacity(parts.len() + 1);
+-            for (from, to) in parts {
++            let mut i = 0;
++            while i < parts.len() {
++                let (from, to) = parts[i];
+                 if e <= from || a >= to {
+-                    rest.push((from, to));
++                    i += 1;
+                     continue;
+                 }
+-                if from < a {
+-                    rest.push((from, a));
++                if from < a && e < to {
++                    parts[i].1 = a;
++                    parts.insert(i + 1, (e, to));
++                    i += 2;
++                } else if from < a {
++                    parts[i].1 = a;
++                    i += 1;
++                } else if e < to {
++                    parts[i].0 = e;
++                    i += 1;
++                } else {
++                    parts.remove(i);
+                 }
+-                if e < to {
+-                    rest.push((e, to));
+-                }
+             }
+-            parts = rest;
+         }
+*** End Patch
