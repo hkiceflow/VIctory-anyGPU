@@ -369,10 +369,15 @@ pub(crate) fn views_gone(at: usize, len: usize) {
     loop {
         // Preserve the original selection: the one view crossing at, if any,
         // followed by views whose bases are strictly greater than at.
-        let Some(base) = first.take().or_else(|| v.views.range(after..end).next().map(|(&base, _)| base)) else {
-            break;
+        let base = if let Some(base) = first.take() {
+            base
+        } else {
+            let Some(base) = v.views.range(after..end).next().map(|(&base, _)| base) else {
+                break;
+            };
+            after = base.saturating_add(1);
+            base
         };
-        after = base.saturating_add(1);
         let Some((bytes, section, offset)) = v.views.remove(&base) else {
             continue;
         };
