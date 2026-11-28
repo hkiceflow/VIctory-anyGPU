@@ -1,9 +1,0 @@
-diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
---- a/crates/victory-gpu/src/shadow.rs
-+++ b/crates/victory-gpu/src/shadow.rs
-@@ -1791,4 +1791,4 @@ pub(crate) fn back_line(frames: f64) {
--    let c: Vec<f64> = BACK_CLASS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
-+    let c: [f64; 7] = std::array::from_fn(|i| BACK_CLASS[i].swap(0, Ordering::Relaxed) as f64 / frames);
-     if c.iter().all(|&v| v == 0.0) {
-         return;
-     }
