@@ -1,0 +1,27 @@
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 2df9448..55831a2 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -8,12 +8,16 @@ fn touches(ranges: &[(usize, usize)], from: usize, to: usize) -> bool {
+ fn join_ranges(ranges: &mut Vec<(usize, usize)>, more: impl IntoIterator<Item = (usize, usize)>) {
+     ranges.extend(more.into_iter().filter(|r| r.0 < r.1));
+     ranges.sort_unstable();
+-    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+-    for &(from, to) in ranges.iter() {
+-        match out.last_mut() {
+-            Some(last) if from <= last.1 => last.1 = last.1.max(to),
+-            _ => out.push((from, to)),
++    let mut merged = 0;
++    for read in 0..ranges.len() {
++        let (from, to) = ranges[read];
++        if merged > 0 && from <= ranges[merged - 1].1 {
++            let last = &mut ranges[merged - 1];
++            last.1 = last.1.max(to);
++        } else {
++            ranges[merged] = (from, to);
++            merged += 1;
+         }
+     }
+-    *ranges = out;
++    ranges.truncate(merged);
+ }
